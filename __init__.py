@@ -63,6 +63,8 @@ def _resume(session_id, message, config):
     from hermes_cli.goals import GoalManager
     manager = GoalManager(session_id=str(session_id))
     decision = decide(manager.state, message, config)
+    logger.debug('%s: session %s state=%s decision=%s', PLUGIN, session_id,
+                 getattr(manager.state, 'status', None), decision)
     if decision is None:
         return None
     cause, reset = decision
@@ -74,6 +76,7 @@ def _resume(session_id, message, config):
 
 
 def pre_llm_call(session_id=None, user_message=None, **_):
+    logger.info('%s: pre_llm_call session=%s', PLUGIN, session_id)
     if not session_id:
         return None
     if isinstance(user_message, str) and user_message.strip() \
@@ -90,6 +93,7 @@ def pre_llm_call(session_id=None, user_message=None, **_):
 
 def post_llm_call(session_id=None, **_):
     """Catch a reply typed while the judge was still deciding: the pause lands after it."""
+    logger.info('%s: post_llm_call session=%s', PLUGIN, session_id)
     if not session_id:
         return None
     with _lock:
