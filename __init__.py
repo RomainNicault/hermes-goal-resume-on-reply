@@ -1,0 +1,77 @@
+"""Resume an auto-paused /goal when the user answers in the session.
+
+Hermes pauses a goal when the judge rules the agent blocked on the user (and for a few
+other automatic causes). A typed reply does not lift the pause, so the loop stays idle.
+This plugin lifts the pause on the next real user message, for the causes listed in
+``resume_on`` only. User pauses (``/goal pause``, ``bye``, ...) are never touched.
+"""
+import logging
+
+logger = logging.getLogger(__name__)
+
+PLUGIN = 'goal-resume-on-reply'
+CAUSES = {
+    'blocked': ('judged unachievable',),
+    'judge_failure': ('judge API unreachable', 'judge model returned unparseable'),
+    'budget': ('turn budget exhausted',),
+    'gate': ('quality gate',),
+}
+DEFAULTS = {'resume_on': ['blocked', 'judge_failure'], 'reset_budget': None}
+SKIP_PREFIXES = ('/', '[Continuing toward your standing goal]')
+
+
+def classify(paused_reason):
+    """Return the automatic cause of a pause, or None for a user or unknown pause."""
+    reason = (paused_reason or '').strip()
+    for cause, prefixes in CAUSES.items():
+        if reason.startswith(prefixes):
+            return cause
+    return None
+
+
+def decide(state, message, config):
+    """Return ``(cause, reset_budget)`` when the goal should resume, else None."""
+    if state is None or getattr(state, 'status', None) != 'paused':
+        return None
+    text = message if isinstance(message, str) else ''
+    if not text.strip() or text.lstrip().startswith(SKIP_PREFIXES):
+        return None
+    cause = classify(getattr(state, 'paused_reason', None))
+    if cause is None or cause not in (config.get('resume_on') or []):
+        return None
+    reset = config.get('reset_budget')
+    return cause, (cause in ('budget', 'gate') if reset is None else bool(reset))
+
+
+def _config():
+    cfg = dict(DEFAULTS)
+    try:
+        from hermes_cli.config import load_config_readonly
+        cfg.update(((load_config_readonly().get('plugins') or {}).get(PLUGIN)) or {})
+    except Exception:
+        logger.debug('%s: config unreadable, using defaults', PLUGIN, exc_info=True)
+    return cfg
+
+
+def pre_llm_call(session_id=None, user_message=None, **_):
+    if not session_id:
+        return None
+    try:
+        from hermes_cli.goals import GoalManager
+        manager = GoalManager(session_id=str(session_id))
+        decision = decide(manager.state, user_message, _config())
+        if decision is None:
+            return None
+        cause, reset = decision
+        reason = manager.state.paused_reason
+        manager.resume(reset_budget=reset)
+    except Exception:
+        logger.warning('%s: resume failed', PLUGIN, exc_info=True)
+        return None
+    logger.info('%s: goal %s resumed (%s)', PLUGIN, session_id, cause)
+    return {'context': f'[goal-resume-on-reply] The standing goal was paused ({reason}). '
+                       "The user's reply resumed it: keep working toward the goal."}
+
+
+def register(ctx):
+    ctx.register_hook('pre_llm_call', pre_llm_call)
