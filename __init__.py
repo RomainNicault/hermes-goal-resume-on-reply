@@ -6,6 +6,8 @@ This plugin lifts the pause on the next real user message, for the causes listed
 ``resume_on`` only. User pauses (``/goal pause``, ``bye``, ...) are never touched.
 """
 import logging
+import threading
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +20,9 @@ CAUSES = {
 }
 DEFAULTS = {'resume_on': ['blocked', 'judge_failure'], 'reset_budget': None}
 SKIP_PREFIXES = ('/', '[Continuing toward your standing goal]')
+RACE_SLACK_S = 5.0
+_lock = threading.Lock()
+_replies = {}   # session id -> time of the last real user message
 
 
 def classify(paused_reason):
@@ -53,25 +58,55 @@ def _config():
     return cfg
 
 
+def _resume(session_id, message, config):
+    """Resume the goal when ``decide`` says so; return the context note, else None."""
+    from hermes_cli.goals import GoalManager
+    manager = GoalManager(session_id=str(session_id))
+    decision = decide(manager.state, message, config)
+    if decision is None:
+        return None
+    cause, reset = decision
+    reason = manager.state.paused_reason
+    manager.resume(reset_budget=reset)
+    logger.info('%s: goal %s resumed (%s)', PLUGIN, session_id, cause)
+    return (f'[goal-resume-on-reply] The standing goal was paused ({reason}). '
+            "The user's reply resumed it: keep working toward the goal.")
+
+
 def pre_llm_call(session_id=None, user_message=None, **_):
     if not session_id:
         return None
+    if isinstance(user_message, str) and user_message.strip() \
+            and not user_message.lstrip().startswith(SKIP_PREFIXES):
+        with _lock:
+            _replies[str(session_id)] = time.time()
     try:
-        from hermes_cli.goals import GoalManager
-        manager = GoalManager(session_id=str(session_id))
-        decision = decide(manager.state, user_message, _config())
-        if decision is None:
-            return None
-        cause, reset = decision
-        reason = manager.state.paused_reason
-        manager.resume(reset_budget=reset)
+        note = _resume(session_id, user_message, _config())
     except Exception:
         logger.warning('%s: resume failed', PLUGIN, exc_info=True)
         return None
-    logger.info('%s: goal %s resumed (%s)', PLUGIN, session_id, cause)
-    return {'context': f'[goal-resume-on-reply] The standing goal was paused ({reason}). '
-                       "The user's reply resumed it: keep working toward the goal."}
+    return {'context': note} if note else None
+
+
+def post_llm_call(session_id=None, **_):
+    """Catch a reply typed while the judge was still deciding: the pause lands after it."""
+    if not session_id:
+        return None
+    with _lock:
+        replied = _replies.pop(str(session_id), None)
+    if replied is None:
+        return None
+    try:
+        from hermes_cli.goals import load_goal
+        state = load_goal(str(session_id))
+        paused_at = getattr(state, 'last_turn_at', None) or 0
+        if replied >= paused_at - RACE_SLACK_S:
+            _resume(session_id, 'reply', _config())
+    except Exception:
+        logger.warning('%s: late resume failed', PLUGIN, exc_info=True)
+    return None
 
 
 def register(ctx):
     ctx.register_hook('pre_llm_call', pre_llm_call)
+    ctx.register_hook('post_llm_call', post_llm_call)

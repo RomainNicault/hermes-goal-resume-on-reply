@@ -5,3 +5,4 @@ author: Romain Nicault
 license: MIT
 provides_hooks:
   - pre_llm_call
+  - post_llm_call
