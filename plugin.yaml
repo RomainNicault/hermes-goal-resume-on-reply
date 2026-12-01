@@ -1,5 +1,6 @@
 name: goal-resume-on-reply
 version: "0.1.0"
+requires_hermes: ">=0.23.0"
 description: Resume an auto-paused /goal when the user replies in the session.
 author: Romain Nicault
 license: MIT
