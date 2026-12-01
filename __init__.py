@@ -5,7 +5,10 @@ other automatic causes). A typed reply does not lift the pause, so the loop stay
 This plugin lifts the pause on the next real user message, for the causes listed in
 ``resume_on`` only. User pauses (``/goal pause``, ``bye``, ...) are never touched.
 """
+import json
 import logging
+import os
+import pathlib
 import threading
 import time
 
@@ -22,6 +25,9 @@ DEFAULTS = {'resume_on': ['blocked', 'judge_failure'], 'reset_budget': None}
 SKIP_PREFIXES = ('/', '[Continuing toward your standing goal]')
 RACE_SLACK_S = 5.0
 _lock = threading.Lock()
+LEASE_DIR = pathlib.Path(os.environ.get('CHANTIER_SESSIONS_DIR') or pathlib.Path.home() / '.local/state/chantier-sessions')
+REMIND_EVERY_S = 1200.0
+_reminded = {}  # session id -> time of the last engine reminder
 _replies = {}   # session id -> time of the last real user message
 
 
@@ -75,6 +81,46 @@ def _resume(session_id, message, config):
             "The user's reply resumed it: keep working toward the goal.")
 
 
+def lease_slug(session_id, lease_dir=None):
+    """Return the chantier slug whose lease names this session, else None."""
+    try:
+        for path in sorted(pathlib.Path(lease_dir or LEASE_DIR).glob('*.json')):
+            if json.loads(path.read_text()).get('session_id') == str(session_id):
+                return path.stem
+    except Exception:
+        logger.debug('%s: lease scan failed', PLUGIN, exc_info=True)
+    return None
+
+
+def engine_reminder(slug, state, now, last):
+    """Return a context note when a chantier session has no running goal engine."""
+    if state is not None and getattr(state, 'status', None) not in ('paused',):
+        return None
+    if last is not None and now - last < REMIND_EVERY_S:
+        return None
+    what = 'paused' if state is not None else 'absent'
+    return (f'[goal-resume-on-reply] Chantier session {slug}: the /goal engine is {what}. '
+            'Re-arm it (chantier-moteur arm-goal) before continuing the work, '
+            'or say why it stays off.')
+
+
+def _engine_note(session_id, message):
+    if isinstance(message, str) and message.lstrip().startswith(SKIP_PREFIXES):
+        return None
+    slug = lease_slug(session_id)
+    if slug is None:
+        return None
+    from hermes_cli.goals import load_goal
+    now = time.time()
+    with _lock:
+        note = engine_reminder(slug, load_goal(str(session_id)), now, _reminded.get(str(session_id)))
+        if note:
+            _reminded[str(session_id)] = now
+    if note:
+        logger.info('%s: engine reminder session=%s chantier=%s', PLUGIN, session_id, slug)
+    return note
+
+
 def pre_llm_call(session_id=None, user_message=None, **_):
     logger.debug('%s: pre_llm_call session=%s', PLUGIN, session_id)
     if not session_id:
@@ -85,6 +131,8 @@ def pre_llm_call(session_id=None, user_message=None, **_):
             _replies[str(session_id)] = time.time()
     try:
         note = _resume(session_id, user_message, _config())
+        if not note:
+            note = _engine_note(session_id, user_message)
     except Exception:
         logger.warning('%s: resume failed', PLUGIN, exc_info=True)
         return None

@@ -1,7 +1,7 @@
 name: goal-resume-on-reply
 version: "0.1.0"
 requires_hermes: ">=0.23.0"
-description: Resume an auto-paused /goal when the user replies in the session.
+description: Resume an auto-paused /goal when the user replies; remind chantier sessions to re-arm a missing engine.
 author: Romain Nicault
 license: MIT
 provides_hooks:

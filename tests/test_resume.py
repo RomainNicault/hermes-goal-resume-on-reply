@@ -51,3 +51,15 @@ def test_commands_and_empty_messages_skipped():
 def test_reset_budget_override():
     s = state(reason='judged unachievable: x')
     assert grr.decide(s, 'go', {'resume_on': ['blocked'], 'reset_budget': True}) == ('blocked', True)
+
+
+def test_engine_reminder(tmp_path):
+    (tmp_path / 'demo-chantier.json').write_text('{"session_id": "S1"}')
+    assert grr.lease_slug('S1', tmp_path) == 'demo-chantier'
+    assert grr.lease_slug('other', tmp_path) is None
+    paused = types.SimpleNamespace(status='paused')
+    active = types.SimpleNamespace(status='active')
+    assert 'absent' in grr.engine_reminder('c', None, 1000.0, None)
+    assert 'paused' in grr.engine_reminder('c', paused, 1000.0, None)
+    assert grr.engine_reminder('c', active, 1000.0, None) is None
+    assert grr.engine_reminder('c', None, 1100.0, 1000.0) is None
